@@ -236,11 +236,12 @@ async function run() {
       logConfigurationOptions.split("\n").forEach(function (option) {
         option = option.trim();
         if (option && option.length) { // not a blank line
-          if (option.indexOf("=") == -1) {
+          const separatorIdx = option.indexOf("=");
+          if (separatorIdx === -1) {
             throw new Error(`Can't parse logConfiguration option ${option}. Must be in key=value format, one per line`);
           }
-          const [key, value] = option.split("=");
-          containerDef.logConfiguration.options[key] = value
+          const key = option.substring(0, separatorIdx);
+          containerDef.logConfiguration.options[key] = option.substring(separatorIdx + 1);
         }
       })
     }
@@ -254,11 +255,12 @@ async function run() {
         // Trim whitespace
         label = label.trim();
         if (label && label.length) {
-          if (label.indexOf("=") == -1 ) {
+          const separatorIdx = label.indexOf("=");
+          if (separatorIdx === -1) {
             throw new Error(`Can't parse logConfiguration option ${label}. Must be in key=value format, one per line`);
           }
-          const [key, value] = label.split("=");
-          containerDef.dockerLabels[key] = value;
+          const key = label.substring(0, separatorIdx);
+          containerDef.dockerLabels[key] = label.substring(separatorIdx + 1);
         }
       })
     }
