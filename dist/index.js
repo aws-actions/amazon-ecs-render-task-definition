@@ -3837,7 +3837,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.1189.0";
+var version = "3.1193.0";
 var packageInfo = {
 	version: version};
 
@@ -5563,6 +5563,7 @@ const _tLR = "testListenerRule";
 const _tLRA = "testListenerRuleArn";
 const _tLRAe = "testListenerRuleArns";
 const _tLSGB = "totalLocalStorageGB";
+const _tMB = "throughputMiBps";
 const _tMIMB = "totalMemoryInMiB";
 const _tP = "terminationPolicy";
 const _tR = "totalResources";
@@ -7095,8 +7096,8 @@ var ManagedInstancesProvider$ = [3, n0, _MIPa,
 ];
 var ManagedInstancesStorageConfiguration$ = [3, n0, _MISC,
     0,
-    [_sSGB],
-    [1]
+    [_sSGB, _vT, _io, _tMB],
+    [1, 0, 1, 1]
 ];
 var ManagedListener$ = [3, n0, _ML,
     0,
@@ -11017,6 +11018,7 @@ __webpack_unused_export__ = waitUntilTasksStopped;
 (__unused_webpack_module, exports, __nccwpck_require__) {
 
 var __webpack_unused_export__;
+const { NoOpLogger } = __nccwpck_require__(2658);
 const { CredentialsProviderError, loadConfig, NODE_REGION_CONFIG_OPTIONS, NODE_REGION_CONFIG_FILE_OPTIONS } = __nccwpck_require__(7291);
 const { REGION_ENV_NAME, REGION_INI_NAME, resolveRegionConfig } = __nccwpck_require__(7291);
 __webpack_unused_export__ = NODE_REGION_CONFIG_FILE_OPTIONS;
@@ -11025,7 +11027,6 @@ __webpack_unused_export__ = REGION_ENV_NAME;
 __webpack_unused_export__ = REGION_INI_NAME;
 __webpack_unused_export__ = resolveRegionConfig;
 const { HttpRequest, parseUrl } = __nccwpck_require__(3422);
-const { NoOpLogger } = __nccwpck_require__(2658);
 const { InvokeStore } = __nccwpck_require__(9320);
 const { normalizeProvider } = __nccwpck_require__(402);
 const { RETRY_MODES } = __nccwpck_require__(3609);
@@ -11036,6 +11037,68 @@ const { EndpointError, resolveEndpoint } = __nccwpck_require__(2085);
 __webpack_unused_export__ = EndpointError;
 __webpack_unused_export__ = isIpAddress;
 __webpack_unused_export__ = resolveEndpoint;
+
+const lazyLog = (value) => {
+    const materialize = () => ({ ...value });
+    return Object.defineProperties(value, {
+        toJSON: { value: materialize },
+        [Symbol.for("nodejs.util.inspect.custom")]: { value: materialize },
+    });
+};
+
+const bindLoggerMiddleware = (lazyLog) => () => (next, context) => async (args) => {
+    const { clientName, commandName, logger } = context;
+    const callLogger = logger && !(logger instanceof NoOpLogger);
+    try {
+        const response = await next(args);
+        if (callLogger) {
+            logger.info?.(lazyLog({
+                clientName,
+                commandName,
+                get input() {
+                    const input = (context.dynamoDbDocumentClientOptions?.overrideInputFilterSensitiveLog ??
+                        context.inputFilterSensitiveLog)(args.input);
+                    Object.defineProperty(this, "input", { enumerable: true, value: input });
+                    return input;
+                },
+                get output() {
+                    const { $metadata, ...output } = response.output;
+                    const filtered = (context.dynamoDbDocumentClientOptions?.overrideOutputFilterSensitiveLog ??
+                        context.outputFilterSensitiveLog)(output);
+                    Object.defineProperty(this, "output", { enumerable: true, value: filtered });
+                    return filtered;
+                },
+                metadata: response.output.$metadata,
+            }));
+        }
+        return response;
+    }
+    catch (error) {
+        if (callLogger) {
+            const { dynamoDbDocumentClientOptions = {} } = context;
+            const inputFilterSensitiveLog = dynamoDbDocumentClientOptions.overrideInputFilterSensitiveLog ?? context.inputFilterSensitiveLog;
+            logger.error?.({
+                clientName,
+                commandName,
+                input: inputFilterSensitiveLog(args.input),
+                error,
+                metadata: error.$metadata,
+            });
+        }
+        throw error;
+    }
+};
+const loggerMiddlewareOptions = {
+    name: "loggerMiddleware",
+    tags: ["LOGGER"],
+    step: "initialize",
+    override: true,
+};
+const bindGetLoggerPlugin = (loggerMiddleware) => (options) => ({
+    applyToStack: (clientStack) => {
+        clientStack.add(loggerMiddleware(), loggerMiddlewareOptions);
+    },
+});
 
 const state = {
     warningEmitted: false,
@@ -11514,53 +11577,6 @@ const hostHeaderMiddlewareOptions = {
 const getHostHeaderPlugin = (options) => ({
     applyToStack: (clientStack) => {
         clientStack.add(hostHeaderMiddleware(options), hostHeaderMiddlewareOptions);
-    },
-});
-
-const loggerMiddleware = () => (next, context) => async (args) => {
-    try {
-        const response = await next(args);
-        const { logger } = context;
-        const isNoOpLogger = logger instanceof NoOpLogger;
-        if (logger && !isNoOpLogger) {
-            const { clientName, commandName, dynamoDbDocumentClientOptions = {} } = context;
-            const { overrideInputFilterSensitiveLog, overrideOutputFilterSensitiveLog } = dynamoDbDocumentClientOptions;
-            const inputFilterSensitiveLog = overrideInputFilterSensitiveLog ?? context.inputFilterSensitiveLog;
-            const outputFilterSensitiveLog = overrideOutputFilterSensitiveLog ?? context.outputFilterSensitiveLog;
-            const { $metadata, ...outputWithoutMetadata } = response.output;
-            logger.info?.({
-                clientName,
-                commandName,
-                input: inputFilterSensitiveLog(args.input),
-                output: outputFilterSensitiveLog(outputWithoutMetadata),
-                metadata: $metadata,
-            });
-        }
-        return response;
-    }
-    catch (error) {
-        const { clientName, commandName, logger, dynamoDbDocumentClientOptions = {} } = context;
-        const { overrideInputFilterSensitiveLog } = dynamoDbDocumentClientOptions;
-        const inputFilterSensitiveLog = overrideInputFilterSensitiveLog ?? context.inputFilterSensitiveLog;
-        logger?.error?.({
-            clientName,
-            commandName,
-            input: inputFilterSensitiveLog(args.input),
-            error,
-            metadata: error.$metadata,
-        });
-        throw error;
-    }
-};
-const loggerMiddlewareOptions = {
-    name: "loggerMiddleware",
-    tags: ["LOGGER"],
-    step: "initialize",
-    override: true,
-};
-const getLoggerPlugin = (options) => ({
-    applyToStack: (clientStack) => {
-        clientStack.add(loggerMiddleware(), loggerMiddlewareOptions);
     },
 });
 
@@ -12357,6 +12373,9 @@ const resolveAwsRegionExtensionConfiguration = (awsRegionExtensionConfiguration)
         region: awsRegionExtensionConfiguration.region(),
     };
 };
+
+const loggerMiddleware = bindLoggerMiddleware(lazyLog);
+const getLoggerPlugin = bindGetLoggerPlugin(loggerMiddleware);
 
 __webpack_unused_export__ = DEFAULT_UA_APP_ID;
 exports.NODE_APP_ID_CONFIG_OPTIONS = NODE_APP_ID_CONFIG_OPTIONS;
@@ -15960,7 +15979,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.7";
+var version = "3.998.9";
 var packageInfo = {
 	version: version};
 
@@ -16572,7 +16591,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.7";
+var version = "3.998.9";
 var packageInfo = {
 	version: version};
 
@@ -17267,7 +17286,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.7";
+var version = "3.998.9";
 var packageInfo = {
 	version: version};
 
@@ -17929,7 +17948,7 @@ const commonParams = {
     UseDualStack: { type: "builtInParams", name: "useDualstackEndpoint" },
 };
 
-var version = "3.998.7";
+var version = "3.998.9";
 var packageInfo = {
 	version: version};
 
@@ -18202,8 +18221,8 @@ var AssumeRoleResponse$ = [3, n0, _ARRs,
 ];
 var AssumeRoleWithWebIdentityRequest$ = [3, n0, _ARWWIR,
     0,
-    [_RA, _RSN, _WIT, _PI, _PA, _P, _DS, _MSTS],
-    [0, 0, [() => clientTokenType, 0], 0, () => policyDescriptorListType, 0, 1, 1], 3
+    [_RA, _WIT, _RSN, _PI, _PA, _P, _DS, _MSTS],
+    [0, [() => clientTokenType, 0], 0, 0, () => policyDescriptorListType, 0, 1, 1], 2
 ];
 var AssumeRoleWithWebIdentityResponse$ = [3, n0, _ARWWIRs,
     0,
@@ -26073,9 +26092,15 @@ class HeaderMarshaller {
     parse(headers) {
         const out = {};
         let position = 0;
+        const bytes = (length) => {
+            if (position + length > headers.byteLength) {
+                throw new Error("@smithy/core/event-streams - header extends past the end of the header section");
+            }
+            return new Uint8Array(headers.buffer, headers.byteOffset + position, length);
+        };
         while (position < headers.byteLength) {
             const nameLength = headers.getUint8(position++);
-            const name = this.toUtf8(new Uint8Array(headers.buffer, headers.byteOffset + position, nameLength));
+            const name = this.toUtf8(bytes(nameLength));
             position += nameLength;
             switch (headers.getUint8(position++)) {
                 case 0:
@@ -26113,7 +26138,7 @@ class HeaderMarshaller {
                 case 5:
                     out[name] = {
                         type: LONG_TAG,
-                        value: new Int64(new Uint8Array(headers.buffer, headers.byteOffset + position, 8)),
+                        value: new Int64(bytes(8)),
                     };
                     position += 8;
                     break;
@@ -26122,7 +26147,7 @@ class HeaderMarshaller {
                     position += 2;
                     out[name] = {
                         type: BINARY_TAG,
-                        value: new Uint8Array(headers.buffer, headers.byteOffset + position, binaryLength),
+                        value: bytes(binaryLength),
                     };
                     position += binaryLength;
                     break;
@@ -26131,19 +26156,19 @@ class HeaderMarshaller {
                     position += 2;
                     out[name] = {
                         type: STRING_TAG,
-                        value: this.toUtf8(new Uint8Array(headers.buffer, headers.byteOffset + position, stringLength)),
+                        value: this.toUtf8(bytes(stringLength)),
                     };
                     position += stringLength;
                     break;
                 case 8:
                     out[name] = {
                         type: TIMESTAMP_TAG,
-                        value: new Date(new Int64(new Uint8Array(headers.buffer, headers.byteOffset + position, 8)).valueOf()),
+                        value: new Date(new Int64(bytes(8)).valueOf()),
                     };
                     position += 8;
                     break;
                 case 9:
-                    const uuidBytes = new Uint8Array(headers.buffer, headers.byteOffset + position, 16);
+                    const uuidBytes = bytes(16);
                     position += 16;
                     out[name] = {
                         type: UUID_TAG,
@@ -26628,9 +26653,18 @@ class EventStreamSerde {
                 }
             }
             const { additionalHeaders, body, eventType, explicitPayloadContentType, hasPayload } = this.writeEventBody(unionMember, unionSchema, event);
+            const eventSchema = unionSchema.getMemberSchemas()[unionMember];
+            const isError = Boolean(eventSchema?.isStructSchema() && eventSchema.getMergedTraits().error);
             const headers = {
-                ":event-type": { type: "string", value: eventType },
-                ":message-type": { type: "string", value: "event" },
+                ...(isError
+                    ? {
+                        ":message-type": { type: "string", value: "exception" },
+                        ":exception-type": { type: "string", value: eventType },
+                    }
+                    : {
+                        ":event-type": { type: "string", value: eventType },
+                        ":message-type": { type: "string", value: "event" },
+                    }),
                 ...(hasPayload
                     ? { ":content-type": { type: "string", value: explicitPayloadContentType ?? defaultContentType } }
                     : {}),
@@ -26673,9 +26707,11 @@ class EventStreamSerde {
                 if (eventStreamSchema.isStructSchema()) {
                     const out = {};
                     let hasBindings = false;
+                    let hasExplicitPayload = false;
                     for (const [name, member] of eventStreamSchema.structIterator()) {
                         const { eventHeader, eventPayload } = member.getMergedTraits();
                         hasBindings = hasBindings || Boolean(eventHeader || eventPayload);
+                        hasExplicitPayload = hasExplicitPayload || Boolean(eventPayload);
                         if (eventPayload) {
                             if (member.isBlobSchema()) {
                                 out[name] = body;
@@ -26703,6 +26739,10 @@ class EventStreamSerde {
                                 }
                             }
                         }
+                    }
+                    if (hasBindings && !hasExplicitPayload && body.byteLength > 0) {
+                        const implicitPayload = await this.deserializer.read(eventStreamSchema, body);
+                        Object.assign(out, { ...implicitPayload, ...out });
                     }
                     return {
                         [unionMember]: await this.readEventMember(eventStreamSchema, body, hasBindings, out),
@@ -26803,12 +26843,15 @@ class EventStreamSerde {
                     else if (eventHeader) {
                         const value = event[unionMember][memberName];
                         let type = "binary";
+                        let headerValue = value;
                         if (memberSchema.isNumericSchema()) {
                             if ((-2) ** 31 <= value && value <= 2 ** 31 - 1) {
                                 type = "integer";
+                                headerValue = Number(value);
                             }
                             else {
                                 type = "long";
+                                headerValue = value == null ? value : toInt64(value);
                             }
                         }
                         else if (memberSchema.isTimestampSchema()) {
@@ -26823,7 +26866,7 @@ class EventStreamSerde {
                         if (value != null) {
                             additionalHeaders[memberName] = {
                                 type,
-                                value,
+                                value: headerValue,
                             };
                             delete event[unionMember][memberName];
                         }
@@ -26874,6 +26917,14 @@ class EventStreamSerde {
             hasPayload,
         };
     }
+}
+function toInt64(value) {
+    if (typeof value === "bigint") {
+        const bytes = new Uint8Array(8);
+        new DataView(bytes.buffer).setBigInt64(0, value);
+        return new Int64(bytes);
+    }
+    return Int64.fromNumber(value);
 }
 
 __webpack_unused_export__ = EventStreamCodec;
@@ -30060,7 +30111,7 @@ const isCredentialsInvalidatedError = (error) => error.$metadata?.credentialsInv
 const isBrowserNetworkError = (error) => {
     const errorMessages = new Set([
         "Failed to fetch",
-        "NetworkError when attempting to fetch resource",
+        "NetworkError when attempting to fetch resource.",
         "The Internet connection appears to be offline",
         "Load failed",
         "Network request failed",
