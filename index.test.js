@@ -406,6 +406,35 @@ describe('Render task definition', () => {
         expect(mockEcsDescribeTaskDef).toHaveBeenCalledTimes(0);
     });
 
+    test('keeps equals signs in log configuration option and docker label values', async () => {
+        core.getInput = jest
+            .fn()
+            .mockReturnValueOnce('task-definition.json')                              // task-definition file
+            .mockReturnValueOnce('web')                                               // container-name
+            .mockReturnValueOnce('nginx:latest')                                      // image
+            .mockReturnValueOnce('')                                                  // environment-variables
+            .mockReturnValueOnce('')                                                  // env-files
+            .mockReturnValueOnce('awsfirelens')                                       // log Configuration Log Driver
+            .mockReturnValueOnce('Name=loki\nLabels={job="firelens"}')                // log Configuration Options
+            .mockReturnValueOnce('com.example.token=YWJjZA==\ncom.example.empty=');   // docker labels
+
+        await run();
+
+        expect(core.setFailed).not.toHaveBeenCalled();
+        const [container] = JSON.parse(fs.writeFileSync.mock.calls[0][1]).containerDefinitions;
+        expect(container.logConfiguration).toEqual({
+            logDriver: 'awsfirelens',
+            options: {
+                'Name': 'loki',
+                'Labels': '{job="firelens"}'
+            }
+        });
+        expect(container.dockerLabels).toEqual({
+            'com.example.token': 'YWJjZA==',
+            'com.example.empty': ''
+        });
+    });
+
     test('testing the complete flow of describeTaskDefResponse with log configurations', async () => {
         mockEcsDescribeTaskDef.mockImplementation(() => Promise.resolve({
             taskDefinition: {
